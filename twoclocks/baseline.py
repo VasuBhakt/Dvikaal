@@ -17,10 +17,14 @@ from .runner import ModelRunner
 
 
 class BaselineEngine:
-    def __init__(self, context, *, chunk_size=128, runner=None, profile=None, trace=False):
+    def __init__(self, context, *, chunk_size=128, runner=None, profile=None, trace=False, keep_all_logits=True):
         self.max_active = int(context.max_active)
         self.chunk_size = int(chunk_size)
-        self.runner = runner if runner is not None else ModelRunner(context.target, context.device, profile=profile)
+        self.runner = (
+            runner
+            if runner is not None
+            else ModelRunner(context.target, context.device, profile=profile, keep_all_logits=keep_all_logits)
+        )
         self.waiting = deque()
         self.active = []  # admission order
         self._seen = set()
@@ -42,10 +46,7 @@ class BaselineEngine:
         record = {"step": self.steps, "decode": [], "prefill": None} if self.trace is not None else None
 
         decoding = [r for r in self.active if r.phase == DECODE]  # already decoding at step start
-        for r in decoding:
-            self._decode_one(r, emit)
-            if record is not None:
-                record["decode"].append(r.request_id)
+        self._run_decodes(decoding, emit, record)
 
         oldest = next((r for r in self.active if r.phase == PREFILL), None)
         if oldest is not None:
@@ -97,6 +98,12 @@ class BaselineEngine:
         if r.emitted >= r.output_tokens:
             r.phase = DONE
             r.cache = None  # release this request's KV
+
+    def _run_decodes(self, decoding, emit, record):
+        for r in decoding:
+            self._decode_one(r, emit)
+            if record is not None:
+                record["decode"].append(r.request_id)
 
     def _decode_one(self, r, emit):
         tok, r.cache = self.runner.forward([r.last_token], r.cache, "decode", True, r.context_len)

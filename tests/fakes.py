@@ -45,6 +45,20 @@ class FakeRunner:
         self.tokens[kind] = self.tokens.get(kind, 0) + len(ids)
         return (self.lm.greedy(cache) if want_next else None), cache
 
+    def forward_batch_decode(self, token_ids, caches, ctx_lens):
+        if not token_ids:
+            return [], []
+        self.clock.advance_ms(self.dm)
+        self.forwards["decode"] = self.forwards.get("decode", 0) + 1
+        self.tokens["decode"] = self.tokens.get("decode", 0) + len(token_ids)
+        toks, new_caches = [], []
+        for tok, c in zip(token_ids, caches):
+            nc = list(c or [])
+            nc.append(tok)
+            toks.append(self.lm.greedy(nc))
+            new_caches.append(nc)
+        return toks, new_caches
+
 
 class FakeBackend:
     """Oracle backend over FakeLM (independent of FakeRunner's cache handling)."""

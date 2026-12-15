@@ -99,6 +99,22 @@ def test_batched_decode_matches_single_fp32(model):
         handle.remove()
 
 
+def test_submission_variants_match_oracle_tiny_hf(model):
+    import submission
+
+    reqs = [req(f"e{i}", [0, 0, 4, 4, 8][i], [1, 130, 257, 40, 300][i], [3, 6, 4, 1, 5][i], seed=i) for i in range(5)]
+    for r in reqs:
+        r["prompt_ids"] = [t % 97 for t in r["prompt_ids"]]
+    oracle = oracle_for_requests(HFBackend(model, "cpu"), reqs)
+    ctx = context()
+    ctx.target = model
+
+    for variant in ("optimized", "ablation"):
+        res = replay(lambda v=variant: submission.make_engine(ctx, v), reqs)
+        assert not res.violations
+        assert res.trial["token_ids"] == oracle
+
+
 def test_engine_matches_oracle_and_full_recompute(model):
     reqs = [req(f"h{i}", [0, 0, 5, 5, 9][i], [1, 130, 257, 40, 300][i], [3, 6, 4, 1, 5][i], seed=i) for i in range(5)]
     for r in reqs:
