@@ -40,13 +40,19 @@ def argmax_selfcheck(device):
     """The engine relies on argmax returning the lowest index on exact ties. Verify on this device."""
     import torch
 
-    from twoclocks.runner import greedy_token
+    from twoclocks.runner import greedy_token, greedy_tokens
 
     row = torch.zeros(151936, dtype=torch.float16, device=device)
     row[[7, 1000, 150000]] = 3.0
     assert greedy_token(row) == 7, "argmax tie-break is not lowest-ID on this device"
     row = torch.full((151936,), -1.0, dtype=torch.float16, device=device)
     assert greedy_token(row) == 0, "argmax tie-break is not lowest-ID on this device"
+
+    batch = torch.full((4, 151936), -1.0, dtype=torch.float16, device=device)
+    batch[0, [12, 9000]] = 2.0
+    batch[1, [0, 151935]] = 5.0
+    batch[2, [42, 43, 44]] = 1.5
+    assert greedy_tokens(batch) == [12, 0, 42, 0], "batched argmax tie-break is not lowest-ID"
 
 
 def environment_info(device):

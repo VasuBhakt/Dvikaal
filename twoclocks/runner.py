@@ -22,6 +22,18 @@ def greedy_token(row) -> int:
     return int(torch.argmax(row).item())  # .item() makes the token host-ready
 
 
+def greedy_tokens(logits_2d) -> list[int]:
+    """Greedy next tokens for a (B, vocab) logits tensor in a single host sync."""
+    import torch
+
+    return [int(t) for t in torch.argmax(logits_2d, dim=-1).tolist()]
+
+
+def _kv_pair(cache, layer_idx: int):
+    layer = cache.layers[layer_idx]
+    return layer.keys, layer.values
+
+
 class ModelRunner:
     default_profile = False  # the harness flips this for its separate profiling pass
 
@@ -67,6 +79,80 @@ class ModelRunner:
         self.forwards[kind] += 1
         self.tokens[kind] += len(ids)
         return tok, out.past_key_values
+
+    def forward_batch_decode(self, token_ids: list[int], caches: list, ctx_lens: list[int]):
+        """Advance B active decode streams in one forward pass. Returns (tokens, updated_caches)."""
+        bsz = len(token_ids)
+        if bsz == 0:
+            return [], []
+        if bsz == 1:
+            tok, new_cache = self.forward([token_ids[0]], caches[0], "decode", True, ctx_lens[0])
+            return [tok], [new_cache]
+
+        torch = self._torch
+        from transformers.cache_utils import DynamicCache
+
+        max_ctx = max(ctx_lens)
+        num_layers = len(caches[0].layers)
+        k0, _ = _kv_pair(caches[0], 0)
+        _, num_heads, _, head_dim = k0.shape
+
+        batched_cache = DynamicCache()
+        for layer_idx in range(num_layers):
+            k_pad = torch.zeros((bsz, num_heads, max_ctx, head_dim), dtype=k0.dtype, device=self.device)
+            v_pad = torch.zeros_like(k_pad)
+            for i, c in enumerate(caches):
+                k_i, v_i = _kv_pair(c, layer_idx)
+                pad = max_ctx - ctx_lens[i]
+                k_pad[i, :, pad:, :] = k_i[0]
+                v_pad[i, :, pad:, :] = v_i[0]
+            batched_cache.update(k_pad, v_pad, layer_idx)
+
+        input_ids = torch.tensor([[t] for t in token_ids], dtype=torch.long, device=self.device)
+        attention_mask = torch.zeros((bsz, max_ctx + 1), dtype=torch.long, device=self.device)
+        for i, ctx_i in enumerate(ctx_lens):
+            attention_mask[i, max_ctx - ctx_i :] = 1
+        position_ids = torch.tensor([[ctx_i] for ctx_i in ctx_lens], dtype=torch.long, device=self.device)
+        cache_position = torch.tensor([max_ctx], dtype=torch.long, device=self.device)
+
+        start = end = None
+        if self.profile:
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            host0 = time.perf_counter()
+            start.record()
+
+        with torch.inference_mode():
+            out = self.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                cache_position=cache_position,
+                past_key_values=batched_cache,
+                use_cache=True,
+            )
+            toks = greedy_tokens(out.logits[:, -1, :])
+
+        if self.profile:
+            end.record()
+            self._records.append(("decode_batch", bsz, max_ctx, (time.perf_counter() - host0) * 1000.0, start, end))
+
+        self.forwards["decode"] += 1
+        self.tokens["decode"] += bsz
+
+        updated = [DynamicCache() for _ in range(bsz)]
+        out_cache = out.past_key_values
+        for layer_idx in range(num_layers):
+            k_out, v_out = _kv_pair(out_cache, layer_idx)
+            for i, ctx_i in enumerate(ctx_lens):
+                pad = max_ctx - ctx_i
+                updated[i].update(
+                    k_out[i : i + 1, :, pad:, :].clone(),
+                    v_out[i : i + 1, :, pad:, :].clone(),
+                    layer_idx,
+                )
+
+        return toks, updated
 
     def profile_summary(self):
         """GPU time per forward from CUDA events. Call after the replay has finished."""
