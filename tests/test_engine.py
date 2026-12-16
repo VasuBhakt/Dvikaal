@@ -66,3 +66,35 @@ def test_submission_make_engine_variants():
     assert isinstance(abl, BatchedEngine) and abl.batch_decode is False
     with pytest.raises(ValueError):
         submission.make_engine(ctx, "unknown")
+
+
+def test_fresh_state_across_replays(monkeypatch):
+    clk = FakeClock()
+    monkeypatch.setattr("twoclocks.baseline.ModelRunner", lambda *a, **kw: FakeRunner(clk))
+    ctx = context()
+    reqs1 = [req("r0", 0, 200, 5, seed=1), req("r1", 0, 50, 3, seed=2)]
+    reqs2 = [req("r0", 0, 100, 4, seed=9), req("r2", 0, 150, 2, seed=7)]  # reuses "r0" with different prompt
+
+    res1 = replay(lambda: submission.make_engine(ctx, "optimized"), reqs1, clock=clk.time, sleep=clk.sleep)
+    res2 = replay(lambda: submission.make_engine(ctx, "optimized"), reqs2, clock=clk.time, sleep=clk.sleep)
+    assert not res1.violations and not res2.violations
+    assert res1.trial["token_ids"] == oracle_for_requests(FakeBackend(), reqs1)
+    assert res2.trial["token_ids"] == oracle_for_requests(FakeBackend(), reqs2)
+
+
+def test_id_invariance_and_empty_arrivals_progress():
+    # Prompt tokens depend on seed only here if we copy prompt_ids explicitly.
+    base = [req("a", 0, 260, 4, seed=1), req("b", 0, 130, 5, seed=2), req("c", 80, 20, 3, seed=3)]
+    renamed = [dict(r, request_id=f"renamed_{2 - i}") for i, r in enumerate(base)]
+    for orig, ren in zip(base, renamed):
+        ren["prompt_ids"] = list(orig["prompt_ids"])
+
+    res_a, eng_a, _ = _run_variant(base, True)
+    res_b, eng_b, _ = _run_variant(renamed, True)
+    assert not res_a.violations and not res_b.violations
+    assert [res_a.trial["token_ids"][r["request_id"]] for r in base] == [
+        res_b.trial["token_ids"][r["request_id"]] for r in renamed
+    ]
+    assert eng_a.steps == eng_b.steps
+    assert eng_a.steps > 1  # progressed across empty-arrivals steps
+
