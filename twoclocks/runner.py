@@ -37,7 +37,7 @@ def _kv_pair(cache, layer_idx: int):
 class ModelRunner:
     default_profile = False  # the harness flips this for its separate profiling pass
 
-    def __init__(self, model, device, profile=None, keep_all_logits=True):
+    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.10):
         import torch
 
         self._torch = torch
@@ -49,8 +49,10 @@ class ModelRunner:
         # Reference behaviour: full logits on every forward. Setting this False skips
         # the unused lm_head work on non-final prefill chunks (KV values are unaffected).
         self.keep_all_logits = keep_all_logits
+        self.verify_margin = float(verify_margin)
         self.forwards = Counter()
         self.tokens = Counter()
+        self.margin_fallbacks = 0
         self._records = []
 
     def forward(self, ids, cache, kind, want_next=True, ctx=0):
@@ -131,7 +133,17 @@ class ModelRunner:
                 past_key_values=batched_cache,
                 use_cache=True,
             )
-            toks = greedy_tokens(out.logits[:, -1, :])
+            logits_last = out.logits[:, -1, :]
+            if self.verify_margin > 0.0 and logits_last.shape[-1] >= 2:
+                tok_t = torch.argmax(logits_last, dim=-1)
+                top2_vals = torch.topk(logits_last, k=2, dim=-1).values
+                flags_t = (top2_vals[:, 0] - top2_vals[:, 1]) < self.verify_margin
+                toks_flags = torch.stack([tok_t, flags_t.long()], dim=1).tolist()
+                toks = [int(t) for t, _ in toks_flags]
+                verify_idxs = [i for i, (_, flag) in enumerate(toks_flags) if flag]
+            else:
+                toks = greedy_tokens(logits_last)
+                verify_idxs = []
 
         if self.profile:
             end.record()
@@ -140,23 +152,39 @@ class ModelRunner:
         self.forwards["decode"] += 1
         self.tokens["decode"] += bsz
 
-        updated = [DynamicCache() for _ in range(bsz)]
-        out_cache = out.past_key_values
-        for layer_idx in range(num_layers):
-            k_out, v_out = _kv_pair(out_cache, layer_idx)
-            for i, ctx_i in enumerate(ctx_lens):
-                pad = max_ctx - ctx_i
-                updated[i].update(
-                    k_out[i : i + 1, :, pad:, :].clone(),
-                    v_out[i : i + 1, :, pad:, :].clone(),
-                    layer_idx,
-                )
+        updated = [None] * bsz
+        verify_set = set(verify_idxs)
+        for i in verify_idxs:
+            self.margin_fallbacks += 1
+            exact_tok, exact_cache = self.forward([token_ids[i]], caches[i], "decode", True, ctx_lens[i])
+            toks[i] = exact_tok
+            updated[i] = exact_cache
+
+        keep_idxs = [i for i in range(bsz) if i not in verify_set]
+        if keep_idxs:
+            for i in keep_idxs:
+                updated[i] = DynamicCache()
+            out_cache = out.past_key_values
+            for layer_idx in range(num_layers):
+                k_out, v_out = _kv_pair(out_cache, layer_idx)
+                for i in keep_idxs:
+                    pad = max_ctx - ctx_lens[i]
+                    updated[i].update(
+                        k_out[i : i + 1, :, pad:, :].clone(),
+                        v_out[i : i + 1, :, pad:, :].clone(),
+                        layer_idx,
+                    )
 
         return toks, updated
 
     def profile_summary(self):
         """GPU time per forward from CUDA events. Call after the replay has finished."""
-        summary = {"profiled": self.profile, "forwards": dict(self.forwards), "tokens": dict(self.tokens)}
+        summary = {
+            "profiled": self.profile,
+            "forwards": dict(self.forwards),
+            "tokens": dict(self.tokens),
+            "margin_fallbacks": self.margin_fallbacks,
+        }
         if not self._records:
             return summary
         self._torch.cuda.synchronize()

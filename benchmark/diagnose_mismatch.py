@@ -82,7 +82,11 @@ def main():
                     print("LOW_MARGIN/DIFF:", entry)
             return b_toks, b_caches
 
-    res = replay(lambda: BatchedEngine(ctx, batch_decode=True, runner=DiagRunner(model, "cuda")), pressure_reqs, pressure=True)
+    res = replay(
+        lambda: BatchedEngine(ctx, batch_decode=True, runner=DiagRunner(model, "cuda", verify_margin=0.0)),
+        pressure_reqs,
+        pressure=True,
+    )
     print(f"\nTotal batched decode tokens: {len(margins)}")
     for thr in (0.02, 0.04, 0.06, 0.08, 0.10):
         cnt = sum(1 for m in margins if m < thr)

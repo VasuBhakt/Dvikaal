@@ -48,8 +48,8 @@ def test_batched_decode_matches_single_fp32(model):
     captured = []
     handle = model.register_forward_hook(lambda _m, _inp, out: captured.append(out.logits[:, -1, :].detach().clone()))
     try:
-        runner_b = ModelRunner(model, "cpu")
-        runner_s = ModelRunner(model, "cpu")
+        runner_b = ModelRunner(model, "cpu", verify_margin=0.0)
+        runner_s = ModelRunner(model, "cpu", verify_margin=0.0)
 
         b_caches, s_caches = [], []
         b_toks, s_toks = [], []
@@ -113,6 +113,21 @@ def test_submission_variants_match_oracle_tiny_hf(model):
         res = replay(lambda v=variant: submission.make_engine(ctx, v), reqs)
         assert not res.violations
         assert res.trial["token_ids"] == oracle
+
+
+def test_margin_fallback_triggers_and_matches_oracle(model):
+    from twoclocks.engine import BatchedEngine
+
+    reqs = [req(f"m{i}", 0, [10, 25, 40][i], 4, seed=i) for i in range(3)]
+    for r in reqs:
+        r["prompt_ids"] = [t % 97 for t in r["prompt_ids"]]
+    oracle = oracle_for_requests(HFBackend(model, "cpu"), reqs)
+
+    runner = ModelRunner(model, "cpu", keep_all_logits=False, verify_margin=10.0)
+    res = replay(lambda: BatchedEngine(context(), batch_decode=True, runner=runner), reqs)
+    assert not res.violations
+    assert res.trial["token_ids"] == oracle
+    assert runner.margin_fallbacks > 0
 
 
 def test_engine_matches_oracle_and_full_recompute(model):

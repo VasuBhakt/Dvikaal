@@ -67,6 +67,7 @@ class BaselineEngine:
             "max_waiting_seen": self.max_waiting_seen,
             "forwards": dict(getattr(self.runner, "forwards", {})),
             "tokens": dict(getattr(self.runner, "tokens", {})),
+            "margin_fallbacks": getattr(self.runner, "margin_fallbacks", 0),
         }
 
     # ---- internals ---------------------------------------------------------------------
