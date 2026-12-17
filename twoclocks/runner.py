@@ -34,10 +34,41 @@ def _kv_pair(cache, layer_idx: int):
     return layer.keys, layer.values
 
 
+class _LayerKV:
+    __slots__ = ("keys", "values")
+
+    def __init__(self, keys, values):
+        self.keys = keys
+        self.values = values
+
+
+class _FastCache:
+    """Lightweight per-request KV container avoiding DynamicCache.update() overhead between batched steps."""
+
+    __slots__ = ("layers",)
+
+    def __init__(self, layers):
+        self.layers = layers
+
+    def get_seq_length(self) -> int:
+        return self.layers[0].keys.shape[-2] if self.layers else 0
+
+
+def _as_dynamic_cache(cache):
+    if cache is None or not isinstance(cache, _FastCache):
+        return cache
+    from transformers.cache_utils import DynamicCache
+
+    dc = DynamicCache()
+    for layer_idx, layer in enumerate(cache.layers):
+        dc.update(layer.keys, layer.values, layer_idx)
+    return dc
+
+
 class ModelRunner:
     default_profile = False  # the harness flips this for its separate profiling pass
 
-    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.06):
+    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.10):
         import torch
 
         self._torch = torch
@@ -62,6 +93,7 @@ class ModelRunner:
         With ``want_next`` the greedy token is computed and synced to the host.
         """
         torch = self._torch
+        cache = _as_dynamic_cache(cache)
         x = torch.tensor([list(ids)], dtype=torch.long, device=self.device)
         kwargs = dict(input_ids=x, past_key_values=cache, use_cache=True)
         if not want_next and not self.keep_all_logits:
@@ -95,19 +127,26 @@ class ModelRunner:
         from transformers.cache_utils import DynamicCache
 
         max_ctx = max(ctx_lens)
+        uniform_ctx = min(ctx_lens) == max_ctx
         num_layers = len(caches[0].layers)
         k0, _ = _kv_pair(caches[0], 0)
         _, num_heads, _, head_dim = k0.shape
 
         batched_cache = DynamicCache()
         for layer_idx in range(num_layers):
-            k_pad = torch.zeros((bsz, num_heads, max_ctx, head_dim), dtype=k0.dtype, device=self.device)
-            v_pad = torch.zeros_like(k_pad)
-            for i, c in enumerate(caches):
-                k_i, v_i = _kv_pair(c, layer_idx)
-                pad = max_ctx - ctx_lens[i]
-                k_pad[i, :, pad:, :] = k_i[0]
-                v_pad[i, :, pad:, :] = v_i[0]
+            if uniform_ctx:
+                ks = [_kv_pair(c, layer_idx)[0] for c in caches]
+                vs = [_kv_pair(c, layer_idx)[1] for c in caches]
+                k_pad = torch.cat(ks, dim=0)
+                v_pad = torch.cat(vs, dim=0)
+            else:
+                k_pad = torch.zeros((bsz, num_heads, max_ctx, head_dim), dtype=k0.dtype, device=self.device)
+                v_pad = torch.zeros_like(k_pad)
+                for i, c in enumerate(caches):
+                    k_i, v_i = _kv_pair(c, layer_idx)
+                    pad = max_ctx - ctx_lens[i]
+                    k_pad[i, :, pad:, :] = k_i[0]
+                    v_pad[i, :, pad:, :] = v_i[0]
             batched_cache.update(k_pad, v_pad, layer_idx)
 
         input_ids = torch.tensor([[t] for t in token_ids], dtype=torch.long, device=self.device)
@@ -162,18 +201,16 @@ class ModelRunner:
 
         keep_idxs = [i for i in range(bsz) if i not in verify_set]
         if keep_idxs:
-            for i in keep_idxs:
-                updated[i] = DynamicCache()
             out_cache = out.past_key_values
-            for layer_idx in range(num_layers):
-                k_out, v_out = _kv_pair(out_cache, layer_idx)
-                for i in keep_idxs:
-                    pad = max_ctx - ctx_lens[i]
-                    updated[i].update(
-                        k_out[i : i + 1, :, pad:, :].clone(),
-                        v_out[i : i + 1, :, pad:, :].clone(),
-                        layer_idx,
-                    )
+            kv_out = [_kv_pair(out_cache, layer_idx) for layer_idx in range(num_layers)]
+            for i in keep_idxs:
+                pad = max_ctx - ctx_lens[i]
+                updated[i] = _FastCache(
+                    [
+                        _LayerKV(k_out[i : i + 1, :, pad:, :], v_out[i : i + 1, :, pad:, :])
+                        for k_out, v_out in kv_out
+                    ]
+                )
 
         return toks, updated
 
