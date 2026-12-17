@@ -7,6 +7,7 @@ the measured trials are not perturbed.
 """
 from __future__ import annotations
 
+import contextlib
 import time
 from collections import Counter, defaultdict
 
@@ -68,7 +69,7 @@ def _as_dynamic_cache(cache):
 class ModelRunner:
     default_profile = False  # the harness flips this for its separate profiling pass
 
-    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.10):
+    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.06):
         import torch
 
         self._torch = torch
@@ -104,7 +105,13 @@ class ModelRunner:
             end = torch.cuda.Event(enable_timing=True)
             host0 = time.perf_counter()
             start.record()
-        with torch.inference_mode():
+        sdpa_ctx = contextlib.nullcontext()
+        if str(self.device).startswith("cuda"):
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            sdpa_ctx = sdpa_kernel([SDPBackend.MATH])
+
+        with torch.inference_mode(), sdpa_ctx:
             out = self.model(**kwargs)
             tok = greedy_token(out.logits[0, -1]) if want_next else None
         if self.profile:
@@ -163,7 +170,13 @@ class ModelRunner:
             host0 = time.perf_counter()
             start.record()
 
-        with torch.inference_mode():
+        sdpa_ctx = contextlib.nullcontext()
+        if str(self.device).startswith("cuda"):
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            sdpa_ctx = sdpa_kernel([SDPBackend.MATH])
+
+        with torch.inference_mode(), sdpa_ctx:
             out = self.model(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
