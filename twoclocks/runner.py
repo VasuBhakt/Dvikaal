@@ -37,7 +37,7 @@ def _kv_pair(cache, layer_idx: int):
 class ModelRunner:
     default_profile = False  # the harness flips this for its separate profiling pass
 
-    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.10):
+    def __init__(self, model, device, profile=None, keep_all_logits=True, verify_margin=0.06):
         import torch
 
         self._torch = torch
