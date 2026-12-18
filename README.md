@@ -1,41 +1,42 @@
-# Drafts on Two Clocks
+# Dvikaal
 
-Local inference engine for `Qwen/Qwen2.5-1.5B` (FP16) on a single Google Colab NVIDIA T4 (`PyTorch 2.12.0+cu126`, `Transformers 5.15.1`), built around **margin-guarded batched decode** with exact greedy oracle parity.
+A local LLM inference engine for `Qwen/Qwen2.5-1.5B` (FP16) on a single NVIDIA T4 — submission for the **IICPC Winter AI Hackathon 2026** (**Drafts on Two Clocks** track).
 
-## Design Overview
+Dvikaal reduces both **time-to-first-token (Burst)** and **inter-token stalls (Streaming Pressure)** by **~2.5×** on a Colab T4 while matching the single-request greedy oracle **100% token-for-token**.
 
-On an NVIDIA T4, reading the ~3 GB FP16 weights of `Qwen/Qwen2.5-1.5B` dominates single-request forward latency (~34–38 ms for both `decode:1` and `prefill:128`). Sequential single-request decoding repeats that weight read up to 8× per step, inflating both Burst TTFT and Streaming Pressure inter-token gaps.
+---
 
-- **Optimized (`submission.make_engine(context, "optimized")`)** — [`BatchedEngine`](twoclocks/engine.py) + [`ModelRunner.forward_batch_decode`](twoclocks/runner.py):
-  - **Batched decode:** Advances all active `DECODE` requests (up to `max_active=8`) in one left-padded forward pass using `SDPBackend.MATH` on CUDA, explicit `attention_mask` / `position_ids` / `cache_position`, and lightweight `_FastCache` per-request slice views.
-  - **Margin-guarded near-tie verification (`verify_margin=0.06`):** Computes `top1 - top2` on GPU in the same host sync; any row with margin `< 0.06` is re-verified with a single-request `B=1` forward on its pre-step cache to prevent FP16 rounding flips on near-ties.
-  - **FIFO 128-token prefill + `logits_to_keep=1`:** Preserves FIFO admission/prefill ordering (minimizing worst-case TTFT) and skips unused `lm_head` logits on non-final prefill chunks (`keep_all_logits=False`).
-- **Ablation (`submission.make_engine(context, "ablation")`)**:
-  - Uses the exact same `BatchedEngine`, FIFO 128-token prefill, and `keep_all_logits=False`, with **`batch_decode=False`** to isolate the effect of batched decode.
+## Why It Works (Plain-English Summary)
+
+On an NVIDIA T4, reading the ~3 GB FP16 model weights dominates single-request latency (~34–38 ms per forward pass, whether generating 1 token or prefilling 128 tokens). The reference baseline serves one decoding request at a time—reading the weights up to 8 times per step and stalling active streams for ~440 ms.
+
+Dvikaal replaces sequential decoding with **margin-guarded batched decode**:
+1. **Batch active streams together:** All decoding requests (up to 8) advance in one forward pass, cutting decode GPU forwards from `276 → 65` (Burst) and `308 → 75` (Pressure).
+2. **Guard near-ties against FP16 drift:** Batched FP16 math can nudge logits by up to ~0.04, which can flip razor-thin ties. Dvikaal uses PyTorch's `SDPBackend.MATH` kernel for batched CUDA decode and automatically re-checks only low-margin rows (`top1 - top2 < 0.06`, ~2–3% of tokens) with an unbatched `B=1` forward on the pre-step cache.
+3. **Keep exact-preserving defaults elsewhere:** Preserves FIFO admission/prefill ordering, 128-token prefill chunks, and skips unused non-final prefill logits (`logits_to_keep=1`).
+
+---
 
 ## Reproduce `results/practice.json` (Colab T4)
 
-Run once per Colab T4 runtime to install pinned dependencies and verify the GPU:
+Run on a Google Colab **T4 GPU** runtime (`PyTorch 2.12.0+cu126`, `Transformers 5.15.1`):
 
 ```bash
-python benchmark/setup_t4.py
+python benchmark/setup_t4.py      # once per runtime: installs pinned deps and verifies T4
+python benchmark/run_practice.py  # tokenizes inputs, runs 3 variants x 3 trials, writes results/
 ```
 
-Reproduce `results/practice.json` (plus `summary.json`, `oracle.json`, and `profile.json`) in one command:
-
-```bash
-python benchmark/run_practice.py
-```
-
-Optional Milestone 4 private-envelope stress test (24-request Burst & 20-request Pressure across lengths `1..768` and outputs `1..64`):
+Optional 24-request Burst / 20-request Pressure stress test across the full evaluation envelope (`prompt_ids` lengths `1..768`, `output_tokens` `1..64`):
 
 ```bash
 python benchmark/stress_envelope.py
 ```
 
+---
+
 ## Measured T4 Results (Median of 3 Trials)
 
-Recorded in [`results/practice.json`](results/practice.json) and [`results/summary.json`](results/summary.json) on `Tesla T4` (`torch 2.12.0+cu126`, `transformers 5.15.1`):
+Recorded on `Tesla T4` in [`results/practice.json`](results/practice.json) and [`results/summary.json`](results/summary.json):
 
 | Workload | Variant | Exact | Makespan (ms) | p95 TTFT (ms) | p95 Worst Gap (ms) | Peak GPU (MiB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -46,25 +47,39 @@ Recorded in [`results/practice.json`](results/practice.json) and [`results/summa
 | **Pressure** | **`optimized`** | **`1.000`** | **`6,874`** | **`5,756`** | **`172.3`** | `3,402` |
 | **Pressure** | `ablation` | `1.000` | `15,220` | `13,514` | `399.4` | `3,074` |
 
-- **Burst p95 TTFT speedup:** **2.55×** (`8,984 ms → 3,530 ms`), makespan **39.4%** of baseline.
-- **Pressure p95 worst-gap speedup:** **2.56×** (`440.6 ms → 172.3 ms`), with p95 TTFT **43.4%** and makespan **46.6%** of baseline.
-- **Decode forwards (profiling pass):** reduced from `276 → 65` on Burst (`6` margin fallbacks) and `308 → 75` on Pressure (`9` margin fallbacks).
+- **Burst:** **2.55×** lower p95 TTFT (`8,984 ms → 3,530 ms`), makespan **39.4%** of baseline.
+- **Pressure:** **2.56×** lower p95 worst inter-token gap (`440.6 ms → 172.3 ms`), p95 TTFT **43.4%** and makespan **46.6%** of baseline.
+- **Ablation (`ablation`):** Identical scheduler and `logits_to_keep=1` with batched decode disabled—performs at baseline parity, isolating batched decode as the driver of the speedup.
 
-## Repository Layout
+---
+
+## Implementation Entry Points
+
+- [`submission.py`](submission.py) — Judge adapter exporting `make_engine(context, variant)` (`"optimized"` and `"ablation"`).
+- [`twoclocks/engine.py`](twoclocks/engine.py) — `BatchedEngine` (inherits FIFO/128-chunk scheduling from [`twoclocks/baseline.py`](twoclocks/baseline.py) and batches active decode streams).
+- [`twoclocks/runner.py`](twoclocks/runner.py) — `ModelRunner.forward_batch_decode` (left-padded KV gather, `SDPBackend.MATH` batched forward, `_FastCache` slice-view scatter, and `verify_margin=0.06` near-tie re-verification).
+
+---
+
+## Repository Structure
 
 | Path | Role |
 | --- | --- |
-| `submission.py` | Judge adapter exporting `make_engine(context, variant)` |
-| `twoclocks/` | Engine modules: `engine.py` (`BatchedEngine`), `baseline.py` (`BaselineEngine`), `runner.py` (`ModelRunner`), `request_state.py` |
-| `harness/` | Practice driver (`replay.py`), independent greedy oracle (`oracle.py`), metrics (`metrics.py`), experiment runner (`experiment.py`), schema validator (`schema.py`) |
-| `benchmark/` | `setup_t4.py`, `prepare_inputs.py`, `run_practice.py`, `stress_envelope.py`, `probe_batch_decode.py`, `diagnose_mismatch.py` |
-| `tests/` | Unit & integration tests (`test_baseline.py`, `test_engine.py`, `test_hf_tiny.py`, `test_metrics.py`, `test_outputs.py`, `test_replay.py`) |
-| `results/` | `practice.json` (required submission artifact), `summary.json`, `profile.json`, `oracle.json` |
-| `docs/` | `design-plan.md` and untouched `participant-kit/` reference |
+| `submission.py` | Judge entrypoint (`make_engine`) |
+| `twoclocks/` | Inference engine imported by `submission.py` |
+| `harness/` | Local replay driver, independent greedy oracle, metrics, and schema validator |
+| `benchmark/` | T4 setup, tokenizer prep, practice runner, and envelope stress tests |
+| `tests/` | CPU unit tests and tiny-Qwen2 integration tests (`python -m pytest -q`) |
+| `results/` | Raw T4 measurements (`practice.json`, `summary.json`, `profile.json`, `oracle.json`) |
+| `docs/` | Design plan and untouched `participant-kit/` reference |
 | `report.pdf` | 3–5 page technical project report |
 
-## Tests
+---
 
-```bash
-python -m pytest -q
-```
+## Maintainer
+
+- **Swastik Bose** — [@VasuBhakt](https://github.com/VasuBhakt) · `cpswastik31@gmail.com`
+
+## License
+
+Released under the [MIT License](LICENSE).
