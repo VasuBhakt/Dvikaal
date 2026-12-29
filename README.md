@@ -8,7 +8,7 @@ Dvikaal reduces both **time-to-first-token (Burst)** and **inter-token stalls (S
 
 ## Why It Works (Plain-English Summary)
 
-On an NVIDIA T4, reading the ~3 GB FP16 model weights dominates single-request latency (~34–38 ms per forward pass, whether generating 1 token or prefilling 128 tokens). The reference baseline serves one decoding request at a time—reading the weights up to 8 times per step and stalling active streams for ~440 ms.
+On an NVIDIA T4, reading the ~3 GB FP16 model weights dominates single-request latency (~40–47 ms per forward pass, whether generating 1 token or prefilling 128 tokens). The reference baseline serves one decoding request at a time—reading the weights up to 8 times per step and stalling active streams for ~440 ms.
 
 Dvikaal replaces sequential decoding with **margin-guarded batched decode**:
 1. **Batch active streams together:** All decoding requests (up to 8) advance in one forward pass, cutting decode GPU forwards from `276 → 65` (Burst) and `308 → 75` (Pressure).
