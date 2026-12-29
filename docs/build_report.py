@@ -132,7 +132,7 @@ def md_to_html(md_text: str) -> str:
             para.append(cur)
             i += 1
         joined = "  \n".join(para)
-        chunk = _inline(joined).replace("  \n", "<br>\n")
+        chunk = _inline(joined).replace("  \n", "<br>\n").replace("<br><br>\n", "<br>\n")
         if chunk.startswith("<figure>"):
             out.append(chunk)
         else:

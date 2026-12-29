@@ -2,11 +2,11 @@
 
 ## *Dvikaal*: Margin-Guarded Batched Decode for Dual-Clock LLM Inference
 
-**Author:** Swastik Bose
-**Email:** [cpswastik31@gmail.com](mailto:cpswastik31@gmail.com)
-**University:** Jadavpur University
-**Track:** Drafts on Two Clocks
-**Repository:** [Dvikaal](https://github.com/VasuBhakt/Dvikaal)
+**Author:** Swastik Bose<br>
+**Email:** [cpswastik31@gmail.com](mailto:cpswastik31@gmail.com)<br>
+**University:** Jadavpur University<br>
+**Track:** Drafts on Two Clocks<br>
+**Repository:** [Dvikaal](https://github.com/VasuBhakt/Dvikaal)<br>
 
 **Target Environment:**
 - Google Colab `Tesla T4`
