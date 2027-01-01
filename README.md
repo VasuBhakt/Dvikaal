@@ -1,5 +1,7 @@
 # Dvikaal
 
+![Dvikaal — Drafts on Two Clocks](docs/figures/dvikaal_banner.jpg)
+
 A local LLM inference engine for `Qwen/Qwen2.5-1.5B` (FP16) on a single NVIDIA T4 — submission for the **IICPC Winter AI Hackathon 2026** (**Algorithmic Inference & LLM Theory** track, *Drafts on Two Clocks*).
 
 Dvikaal reduces both **time-to-first-token (Burst)** and **inter-token stalls (Streaming Pressure)** by **~2.5×** on a Colab T4 while matching the single-request greedy oracle **100% token-for-token**.
