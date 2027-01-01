@@ -5,7 +5,7 @@
 **Author:** Swastik Bose<br>
 **Email:** [cpswastik31@gmail.com](mailto:cpswastik31@gmail.com)<br>
 **University:** Jadavpur University<br>
-**Track:** Drafts on Two Clocks<br>
+**Track:** Algorithmic Inference & LLM Theory (*Drafts on Two Clocks*)<br>
 **Repository:** [Dvikaal](https://github.com/VasuBhakt/Dvikaal)<br>
 
 **Target Environment:**
