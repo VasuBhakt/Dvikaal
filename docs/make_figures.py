@@ -180,9 +180,9 @@ def make_latency_comparison(summary: dict):
 
 
 def make_profile_breakdown(profile: dict):
-    w, h = 940, 410
+    w, h = 940, 420
     img, d = _new_canvas(w, h)
-    _text(d, w / 2, 24, "CUDA-Event GPU Time & Decode Forward Count (results/profile.json)", size=16.5, bold=True, anchor="mm")
+    _text(d, w / 2, 22, "CUDA-Event GPU Time & Decode Forward Count (results/profile.json)", size=16.5, bold=True, anchor="mm")
 
     leg = [
         ("#3b82f6", "Decode GPU (single / fallback)"),
@@ -191,9 +191,23 @@ def make_profile_breakdown(profile: dict):
     ]
     lx = 155
     for col, txt in leg:
-        _rect(d, lx, 44, 14, 14, fill=col, radius=3)
-        _text(d, lx + 20, 51, txt, size=11.5, anchor="lm")
+        _rect(d, lx, 40, 14, 14, fill=col, radius=3)
+        _text(d, lx + 20, 47, txt, size=11.5, anchor="lm")
         lx += 225
+
+    bd = profile["burst"]["baseline"]["by_shape"]["decode:1"]["gpu_ms_mean"]
+    pd = profile["pressure"]["baseline"]["by_shape"]["decode:1"]["gpu_ms_mean"]
+    bp = profile["burst"]["baseline"]["by_shape"]["prefill:128"]["gpu_ms_mean"]
+    pp = profile["pressure"]["baseline"]["by_shape"]["prefill:128"]["gpu_ms_mean"]
+    _text(
+        d,
+        w / 2,
+        69,
+        f"Baseline per-forward mean: decode:1 = {bd:.1f} ms (Burst) / {pd:.1f} ms (Pressure)  |  prefill:128 = {bp:.1f}-{pp:.1f} ms",
+        size=11,
+        color="#475569",
+        anchor="mm",
+    )
 
     def panel(x0, y0, pw, ph, title, wdata):
         max_y = 18000
@@ -228,8 +242,8 @@ def make_profile_breakdown(profile: dict):
             _text(d, cx, cur_y - 8, sub, size=10, color="#334155", anchor="mm")
             _text(d, cx, y0 + ph + 16, v, size=12, bold=True, anchor="mm")
 
-    panel(75, 110, 375, 250, "Burst GPU Time Breakdown", profile["burst"])
-    panel(515, 110, 375, 250, "Pressure GPU Time Breakdown", profile["pressure"])
+    panel(75, 118, 375, 250, "Burst GPU Time Breakdown", profile["burst"])
+    panel(515, 118, 375, 250, "Pressure GPU Time Breakdown", profile["pressure"])
     img.save(OUT / "fig3_profile_gpu_breakdown.png")
 
 
